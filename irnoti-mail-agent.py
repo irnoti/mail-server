@@ -25,7 +25,7 @@ import threading
 import time
 import urllib.parse
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 ROOT = os.environ.get("IRNOTI_MAIL_ROOT", "")
 DRYRUN = os.environ.get("IRNOTI_MAIL_DRYRUN") == "1"
 CONFIG_PATH = os.environ.get("IRNOTI_MAIL_CONFIG", ROOT + "/etc/irnoti-mail/agent.json")
@@ -36,6 +36,8 @@ VMAIL_BASE = ROOT + "/var/vmail"
 DKIM_DIR = ROOT + "/var/lib/rspamd/dkim"
 SELECTOR = "irnoti"
 RELAY_USER = "irnoti-relay"
+# What a platform backup contains (see backup.sh for the same list): mail, accounts, configuration, DKIM keys, the agent's own files and certificates.
+BACKUP_PATHS = ["/var/vmail", "/etc/dovecot", "/etc/postfix", "/etc/rspamd/local.d", "/etc/rspamd/override.d", "/var/lib/rspamd/dkim", "/etc/irnoti-mail", "/etc/letsencrypt"]
 
 DOMAIN_RE = re.compile(r"^(?=.{4,190}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 LOCAL_RE = re.compile(r"^[a-z0-9][a-z0-9._+-]{0,63}$")
@@ -361,6 +363,32 @@ class Handler(http.server.BaseHTTPRequestHandler):
         given = (self.headers.get("Authorization") or "")
         return given.startswith("Bearer ") and hmac.compare_digest(given[7:].encode(), token)
 
+    def stream_backup(self):
+        """tar.gz of everything in BACKUP_PATHS as a chunked response. The closing chunk is sent only when tar succeeded, so a client can
+        tell a complete archive from one that was cut off (an error half way just drops the connection)."""
+        rel = [p.lstrip("/") for p in BACKUP_PATHS if os.path.exists(ROOT + p)]
+        if not rel:
+            return self.reply(404, {"error": "nothing to back up"})
+        proc = subprocess.Popen(["tar", "--warning=no-file-changed", "-czf", "-", "-C", ROOT or "/"] + rel, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/gzip")
+        self.send_header("Transfer-Encoding", "chunked")
+        self.end_headers()
+        try:
+            while True:
+                block = proc.stdout.read(65536)
+                if not block:
+                    break
+                self.wfile.write(b"%x\r\n" % len(block) + block + b"\r\n")
+            if proc.wait() != 0:
+                sys.stderr.write("backup: tar failed: %s\n" % proc.stderr.read().decode(errors="replace")[-300:])
+                self.close_connection = True
+                return
+            self.wfile.write(b"0\r\n\r\n")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
     def handle_any(self, method):
         try:
             # the body is always consumed, even for a refused request: leftover bytes would be read as the next request on a kept-alive connection
@@ -371,6 +399,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
             raw = self.rfile.read(length) if length else b""
             if not self.authorized():
                 return self.reply(401, {"error": "unauthorized"})
+            if method == "GET" and urllib.parse.urlsplit(self.path).path.rstrip("/") == "/v1/backup":
+                return self.stream_backup()  # outside LOCK: a long download must not block mailbox changes
             try:
                 body = json.loads(raw) if raw else {}
             except ValueError:
