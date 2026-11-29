@@ -17,13 +17,15 @@
 #   --self-signed       do not use Let's Encrypt (port 80 not reachable / testing); clients will see a certificate warning
 #   --skip-checks       continue even if DNS/port checks fail
 #   --force-os          allow an Ubuntu release other than 22.04/24.04 (untested: package versions and config syntax may differ)
+#   --set-hostname      also rename the machine itself to --hostname (default: leave the system hostname alone; for shared servers)
+#   --manage-firewall   let this script add UFW rules and ENABLE ufw (default: only add rules when ufw is already active, never enable it)
 #   --uninstall-agent   remove only the agent service (mail data is kept)
 #   -h, --help          this text
 set -Eeuo pipefail
 # IRNOTI_NO_SERVICES=1 (tests only): write every configuration but do not install packages, touch the firewall or start services.
 NO_SERVICES="${IRNOTI_NO_SERVICES:-}"
 
-HOSTNAME_FQDN=""; ADMIN_EMAIL=""; API_IP=""; AGENT_PORT=8443; SELF_SIGNED=0; SKIP_CHECKS=0; FORCE_OS=0; REDIS_PORT=; WEBROOT=
+HOSTNAME_FQDN=""; ADMIN_EMAIL=""; API_IP=""; AGENT_PORT=8443; SELF_SIGNED=0; SKIP_CHECKS=0; FORCE_OS=0; SET_HOSTNAME=0; MANAGE_FIREWALL=0; REDIS_PORT=; WEBROOT=
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 STATE_DIR=/etc/irnoti-mail
 LOG=/var/log/irnoti-mail-install.log
@@ -47,6 +49,8 @@ while [[ $# -gt 0 ]]; do
     --self-signed) SELF_SIGNED=1; shift ;;
     --skip-checks) SKIP_CHECKS=1; shift ;;
     --force-os) FORCE_OS=1; shift ;;
+    --set-hostname) SET_HOSTNAME=1; shift ;;
+    --manage-firewall) MANAGE_FIREWALL=1; shift ;;
     --uninstall-agent)
       systemctl disable --now irnoti-mail-agent 2>/dev/null || true
       rm -f /etc/systemd/system/irnoti-mail-agent.service /usr/local/lib/irnoti-mail/irnoti-mail-agent.py
@@ -98,7 +102,8 @@ if [[ -z $NO_SERVICES ]]; then
   apt-get update -qq
   apt-get install -y -qq postfix dovecot-core dovecot-imapd dovecot-pop3d dovecot-lmtpd dovecot-sieve dovecot-managesieved \
     rspamd redis-server certbot ufw fail2ban openssl curl ca-certificates python3 >/dev/null
-  hostnamectl set-hostname "$HOSTNAME_FQDN" || true
+  # A shared host keeps its own name: Postfix gets $HOSTNAME_FQDN through its own myhostname, nothing else needs the system hostname.
+  [[ $SET_HOSTNAME -eq 1 ]] && { hostnamectl set-hostname "$HOSTNAME_FQDN" || true; }
 fi
 
 # Redis: a host often already runs another Redis (e.g. in Docker) on 6379. Ours must not fight it, so it moves to its own port.
@@ -583,11 +588,15 @@ EOF
 # ── firewall and fail2ban ─────────────────────────────────────────────────────
 if [[ -z $NO_SERVICES ]]; then
 say "Configuring the firewall and fail2ban"
-ufw allow OpenSSH >/dev/null; ufw allow 25/tcp >/dev/null; ufw allow 80/tcp >/dev/null
-for p in 465 587 993 995; do ufw allow "$p"/tcp >/dev/null; done
-if [[ -n "$API_IP" ]]; then ufw allow from "$API_IP" to any port "$AGENT_PORT" proto tcp >/dev/null
-else warn "no --api-ip: the agent port $AGENT_PORT is open to everyone (it is protected by its token and TLS, but restrict it when you can)"; ufw allow "$AGENT_PORT"/tcp >/dev/null; fi
-ufw --force enable >/dev/null
+if [[ $MANAGE_FIREWALL -eq 1 ]] || ufw status 2>/dev/null | grep -q '^Status: active'; then
+  ufw allow OpenSSH >/dev/null; ufw allow 25/tcp >/dev/null; ufw allow 80/tcp >/dev/null
+  for p in 465 587 993 995; do ufw allow "$p"/tcp >/dev/null; done
+  if [[ -n "$API_IP" ]]; then ufw allow from "$API_IP" to any port "$AGENT_PORT" proto tcp >/dev/null
+  else warn "no --api-ip: the agent port $AGENT_PORT is open to everyone (it is protected by its token and TLS, but restrict it when you can)"; ufw allow "$AGENT_PORT"/tcp >/dev/null; fi
+  [[ $MANAGE_FIREWALL -eq 1 ]] && ufw --force enable >/dev/null
+else
+  warn "ufw is not active and --manage-firewall was not given: the firewall was NOT touched. Make sure ports 25 465 587 993 995 and $AGENT_PORT are reachable (the agent port only from $API_IP)"
+fi
 cat >/etc/fail2ban/jail.d/irnoti-mail.local <<'EOF'
 [postfix]
 enabled = true
