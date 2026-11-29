@@ -93,7 +93,16 @@ Mail client settings: `IMAP mail.example.com:993 (SSL)` or `POP3 :995 (SSL)`, `S
 
 **IP reputation and deliverability:** A new IP has no reputation. For the first two weeks, start at a few hundred messages a day and increase slowly. Get a score from [mail-tester.com](https://www.mail-tester.com) (≥ 9), check the IP at [mxtoolbox.com/blacklists](https://mxtoolbox.com/blacklists.aspx), and enable [Google Postmaster Tools](https://postmaster.google.com) for the domain. Once SPF/DKIM are confirmed to work, move DMARC from `p=none` to `quarantine`. The system itself adds permanent bounces and complaints to the suppression list and suspends accounts with a high bounce rate.
 
-**Backups** (daily, off the server itself): `/var/vmail` (mail), `/etc/dovecot/users` and `/etc/dovecot/master-users`, `/etc/postfix/vmail`, `/var/lib/rspamd/dkim` (DKIM keys; if lost, the DNS record of every domain must be changed), `/etc/irnoti-mail`, `/etc/letsencrypt`. Example: `rsync -aH --delete /var/vmail /etc/dovecot /etc/postfix/vmail /var/lib/rspamd/dkim /etc/irnoti-mail backup@host:/backups/mail/`. Restore: put the same paths back, run `postmap` on the four files `/etc/postfix/vmail/*`, then `systemctl restart postfix dovecot rspamd irnoti-mail-agent`.
+**Backups** (daily, to another server): `backup.sh` makes dated snapshots of the mail (`/var/vmail`), accounts, Postfix/Dovecot/Rspamd configuration, DKIM keys, the agent's token file and the Let's Encrypt certificates. Unchanged files are hard links to the previous snapshot, so a daily run only copies new mail. The destination is another server over SSH (key login, rsync) or a local directory such as a mounted disk.
+
+```bash
+sudo ssh-keygen -t ed25519 -N '' -f /root/.ssh/mail_backup          # then add mail_backup.pub to the backup server's authorized_keys
+sudo ./backup.sh run --dest backup@host:/backups/mail --ssh-key /root/.ssh/mail_backup     # test once by hand
+sudo ./backup.sh install --dest backup@host:/backups/mail --ssh-key /root/.ssh/mail_backup --at 03:30 --keep 14   # every day, keep 14
+sudo ./backup.sh list --dest backup@host:/backups/mail
+```
+
+Restore (stops the services, copies the snapshot back, rebuilds the Postfix maps and starts everything): `sudo ./backup.sh restore --dest backup@host:/backups/mail --snapshot 2026-11-29_0330 --yes`, then `sudo ./selftest.py`. The backup server needs `rsync` and a shell for the key; give that account write access to the destination path only. Back up `secrets.env` as well: it is included, so protect the backup server like this one (it holds mail and keys).
 
 **Maintenance:** run `apt update && apt upgrade` monthly. To update the agent, copy the new `irnoti-mail-agent.py` and run `systemctl restart irnoti-mail-agent`. The certificate renews automatically (check with `certbot renew --dry-run`).
 
