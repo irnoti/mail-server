@@ -146,6 +146,7 @@ HTTPS on `agentPort` with `Authorization: Bearer <agentToken>`; JSON body up to 
 | `DELETE /v1/aliases/:addr` | Delete |
 | `POST /v1/usage {addresses[]}` | Disk usage (bytes) of each mailbox |
 | `GET /v1/queue` | Number of messages in the Postfix queue |
+| `GET /v1/backup` | Streams a `tar.gz` of mail, configuration, DKIM keys, the agent's files and certificates (agent 1.1+). IRNoti's **Admin → Backups** pulls it for a target of type "mail server" and stores it in its S3 buckets with its own schedule and retention; `backup.sh` is the stand-alone alternative |
 
 Files: `/etc/postfix/vmail/{domains,mailboxes,aliases,senders}` (+ `.db`), `/etc/dovecot/users` (`user:{SHA512-CRYPT}hash::::::userdb_quota_rule=*:storage=1024M`), `/etc/dovecot/master-users`, `/var/vmail/<domain>/<user>/Maildir`, `/var/lib/rspamd/dkim/<domain>.irnoti.key`, `/etc/irnoti-mail/{agent.json,secrets.env}`.
 
